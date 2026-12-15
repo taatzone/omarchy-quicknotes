@@ -43,33 +43,60 @@ BarWidget {
   }
 
   // ---- Notes
-  function save(next) {
+  // Every change is a read-modify-write of the file on disk, never of this
+  // bar's copy: read the file as it is now, apply the one change, and write
+  // it back. The read and the write both block, and every bar runs on the
+  // shell's one thread, so no other bar can write in between: a note added
+  // on another monitor a moment ago is kept, not overwritten.
+  function readStore() {
+    store.reload()
+    return Model.parse(store.text())
+  }
+
+  function mutate(change) {
+    var current = readStore()
+    var next = change(current)
+    if (next !== current) store.setText(Model.serialise(next))
     root.notes = next
-    store.setText(Model.serialise(next))
   }
 
   function addNote(text) {
-    var next = Model.add(root.notes, text, Date.now())
-    if (next !== root.notes) save(next)
+    mutate(function(current) { return Model.add(current, text, Date.now()) })
   }
 
-  function deleteNote(index) {
-    save(Model.remove(root.notes, index))
+  function deleteNote(id) {
+    mutate(function(current) { return Model.remove(current, id) })
   }
 
   function timeLabel(ms) {
     return ms > 0 ? new Date(ms).toLocaleString(root.formatLocale, "d MMM HH:mm") : ""
   }
 
+  // Reads and writes are synchronous (blockAllReads, blockWrites), so a
+  // change always starts from the file's current contents and has landed
+  // before the next one begins.
   FileView {
     id: store
     path: root.storePath
-    watchChanges: true
     atomicWrites: true
+    blockAllReads: true
+    blockWrites: true
     printErrors: false
-    onLoaded: root.notes = Model.parse(text())
-    onFileChanged: reload()
   }
+
+  // Watches the file, including changes from other bars and hand edits, and
+  // refreshes this bar's list. Kept apart from the store as Commons'
+  // WatchedFile does, so a reload never replaces the watcher mid-change.
+  FileView {
+    id: watcher
+    path: root.storePath
+    watchChanges: true
+    printErrors: false
+    preload: false
+    onFileChanged: { reload(); root.notes = root.readStore() }
+  }
+
+  Component.onCompleted: root.notes = readStore()
 
   Commons.ShellIpc {
     target: "io.github.taatzone.quicknotes"
@@ -238,7 +265,7 @@ BarWidget {
                 anchors.margins: -Style.space(4)
                 hoverEnabled: true
                 cursorShape: Qt.PointingHandCursor
-                onClicked: root.deleteNote(row.index)
+                onClicked: root.deleteNote(row.modelData.id)
               }
             }
           }
