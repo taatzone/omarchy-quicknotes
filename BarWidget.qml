@@ -59,12 +59,25 @@ BarWidget {
   NotesStore {
     id: notesStore
     path: root.storePath
+    onChangeSettled: function(token, saved) {
+      if (token !== root.pendingToken) return
+      root.pendingToken = ""
+      root.noteSettled(saved)
+    }
   }
 
-  // Saves a note. Returns whether it was saved, so the text stays in the
-  // field when it wasn't.
+  // An added note that waits for the store to confirm a new file; the field
+  // keeps its text until then.
+  property string pendingToken: ""
+  signal noteSettled(bool saved)
+
+  // Saves a note. Returns "saved", "refused" or "pending" (noteSettled
+  // follows), so the text stays in the field until it has been saved.
   function addNote(text) {
-    return notesStore.add(text)
+    var result = notesStore.add(text)
+    if (result === "saved" || result === "refused") return result
+    root.pendingToken = result
+    return "pending"
   }
 
   function deleteNote(id) {
@@ -132,6 +145,15 @@ BarWidget {
         }
       }
 
+      Connections {
+        target: root
+        function onNoteSettled(saved) {
+          // Clear only if the user hasn't typed something else meanwhile.
+          if (saved && field.text === field.pendingText) field.text = ""
+          field.pendingText = ""
+        }
+      }
+
       Column {
         id: column
         width: parent.width
@@ -166,8 +188,18 @@ BarWidget {
           maximumLength: notesStore.maxLength
           placeholderText: strings.t("placeholder")
           foreground: Commons.Color.popups.text
-          Keys.onReturnPressed: { if (root.addNote(field.text)) field.text = "" }
-          Keys.onEnterPressed: { if (root.addNote(field.text)) field.text = "" }
+          // The text sent with a note still waiting to be saved.
+          property string pendingText: ""
+
+          function submit() {
+            var sent = field.text
+            var result = root.addNote(sent)
+            if (result === "saved") field.text = ""
+            else if (result === "pending") field.pendingText = sent
+          }
+
+          Keys.onReturnPressed: submit()
+          Keys.onEnterPressed: submit()
           Keys.onEscapePressed: root.close()
         }
 

@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "io.github.taatzone.quicknotes",
   "name": "Quick Notes",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "author": "taatzone",
   "license": "MIT",
   "description": "Write quick notes from the bar: a panel to jot down, list, and delete short notes",
