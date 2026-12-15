@@ -92,6 +92,7 @@ BarWidget {
     var file = root.storePath
     switch (error) {
     case "access": return strings.t("error.access").arg(file)
+    case "emptyFile": return strings.t("error.emptyFile").arg(file)
     case "invalid": return strings.t("error.invalid").arg(file)
     case "tooLarge": return strings.t("error.tooLarge").arg(file)
     case "write": return strings.t("error.write").arg(file)

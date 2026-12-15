@@ -4,10 +4,17 @@
   "placeholder": "Write a note and press Enter",
   "empty": "No notes yet",
   "delete": "Delete note",
-  "count": { "one": "%1 note", "other": "%1 notes" },
+  "count": {
+    "one": "%1 note",
+    "other": "%1 notes"
+  },
   "error.access": "Can't open %1. Check that it's a file you can read and write. Nothing in it was changed.",
+  "error.emptyFile": "%1 is empty, so it was left as it is. Delete it to start a new notes list.",
   "error.invalid": "%1 isn't a valid notes list, so it was left as it is. Fix it, or move it away to start a new list.",
   "error.tooLarge": "%1 is too large to open, so it was left as it is.",
   "error.write": "Couldn't save to %1. Your note is still in the box.",
-  "error.full": { "one": "Quick Notes keeps up to %1 note. Delete one to add another.", "other": "Quick Notes keeps up to %1 notes. Delete one to add another." }
+  "error.full": {
+    "one": "Quick Notes keeps up to %1 note. Delete one to add another.",
+    "other": "Quick Notes keeps up to %1 notes. Delete one to add another."
+  }
 }

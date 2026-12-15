@@ -16,12 +16,11 @@ import "Model.js" as Model
 //   same step as the read, and read back.
 // - No text means the file is missing, empty, or can't be read; a blocking
 //   FileView read reports all three the same way. Such a file is never
-//   written through FileView. Instead `prepare` puts an empty list in place
-//   in a way that can't destroy anything (see `_prepareScript`): a missing
-//   file is created by a hard link that fails if anything appeared at the
-//   path meanwhile, and an empty, readable file has the list appended. Then
-//   the file is read again, and changes go ahead only if that read returns
-//   text.
+//   written through FileView. Instead `prepare` creates a missing file with
+//   an empty list, by a hard link that fails if anything appeared at the
+//   path meanwhile (see `_prepareScript`), and touches nothing else: an
+//   existing empty file is left as it is, and reported. Then the file is
+//   read again, and changes go ahead only if that read returns text.
 // - The remaining window is between a successful read and the atomic write
 //   right after it, in the same step: another program replacing the file in
 //   those microseconds would be overwritten. Closing it needs a lock that
@@ -37,8 +36,9 @@ QtObject {
   property var notes: []
 
   // "" when all is well, else why the last read or change failed:
-  // "access" (the file can't be read, or created), "invalid" (not a notes
-  // list), "tooLarge", "write" (the change couldn't be saved), "full".
+  // "access" (the file can't be read, or created), "emptyFile" (the file
+  // exists but is empty, and is left alone), "invalid" (not a notes list),
+  // "tooLarge", "write" (the change couldn't be saved), "full".
   property string error: ""
 
   readonly property int maxNotes: Model.MAX_NOTES
@@ -67,39 +67,42 @@ QtObject {
     onFileChanged: { reload(); root.refresh() }
   }
 
-  // Puts an empty list at `path` without ever replacing or truncating a
-  // file, and only for a file that is missing (not even a dangling link) or
-  // a readable, writable, empty regular file; anything else is left alone.
-  // - Missing: the list is written to a new temporary file beside it, which
-  //   is then hard-linked into place. A link fails if anything exists at the
-  //   path by then, so an existing file is never replaced, and the file never
-  //   appears empty to another bar preparing at the same moment.
-  // - Empty: the list is appended under an flock, re-checking emptiness
-  //   inside the lock, so bars preparing at once append it only once.
-  //   Appending never cuts anything off: should the file fill meanwhile, the
-  //   result is just invalid JSON, which is refused.
-  // The path is passed as an argument, never into the script.
+  // Creates a missing file holding an empty list, and never touches an
+  // existing one. The list is written to a new temporary file beside it,
+  // which is then hard-linked into place: a link fails if anything exists at
+  // the path by then (another bar's file, a sync tool's, an empty file), so
+  // nothing is ever replaced, and the file never appears empty. It prints
+  // what it found: "created", "exists" (created meanwhile by someone else),
+  // "empty" (an existing, empty file, left alone), or "other".
+  // The path is passed as an argument, never into the script. Stopped, it
+  // removes its temporary file.
   readonly property string _prepareScript:
-    'f=$1; ' +
+    'f=$1; t=; ' +
+    'trap \'[ -n "$t" ] && rm -f -- "$t"\' EXIT; trap "exit 1" TERM INT HUP; ' +
     'if [ ! -e "$f" ] && [ ! -L "$f" ]; then ' +
     '  mkdir -p -- "$(dirname -- "$f")" && t=$(mktemp -- "$f.XXXXXX") && ' +
-    '  { printf "[]\\n" > "$t" && ln -- "$t" "$f"; rm -f -- "$t"; }; ' +
-    'elif [ -f "$f" ] && [ -r "$f" ] && [ -w "$f" ] && [ ! -s "$f" ]; then ' +
-    '  { flock 9 && [ ! -s "$f" ] && printf "[]\\n" >&9; } 9>>"$f"; ' +
-    'fi; echo done'
+    '  printf "[]\\n" > "$t" && ' +
+    '  { if ln -- "$t" "$f" 2>/dev/null; then echo created; else echo exists; fi; }; ' +
+    'elif [ -f "$f" ] && [ ! -s "$f" ]; then echo empty; ' +
+    'else echo other; fi'
 
+  // `timeout` ends the script after 4 seconds (and kills it a second later
+  // if it lingers), so it can't hang on a stuck filesystem.
   readonly property Process prepare: Process {
-    command: ["sh", "-c", root._prepareScript, "sh", root.path]
+    command: ["timeout", "-k", "1", "4", "sh", "-c", root._prepareScript, "sh", root.path]
     stdout: StdioCollector {
-      onStreamFinished: root._prepared()
+      onStreamFinished: root._prepared(String(text).trim())
     }
   }
 
-  // If `prepare` never reports back, what waited for it is retried anyway:
-  // a file that still reads back no text is then refused.
+  // A backstop past `timeout`'s own limit: stop the script, then settle what
+  // waited for it. A file that still reads back no text is then refused.
   readonly property Timer prepareTimeout: Timer {
-    interval: 5000
-    onTriggered: root._prepared()
+    interval: 6000
+    onTriggered: {
+      root.prepare.running = false
+      root._prepared("")
+    }
   }
 
   // Changes waiting for `prepare`: [{ change, token }].
@@ -114,7 +117,12 @@ QtObject {
     prepare.running = true
   }
 
-  function _isReadError(e) { return e === "access" || e === "invalid" || e === "tooLarge" }
+  function _isReadError(e) {
+    return e === "access" || e === "emptyFile" || e === "invalid" || e === "tooLarge"
+  }
+
+  // Why a file that read back no text, even after `prepare`, can't be used.
+  function _blankError(answer) { return answer === "empty" ? "emptyFile" : "access" }
 
   // A watcher set up while the file was missing never fires, and every bar
   // sets its watcher up as it starts, before any bar may have created the
@@ -178,10 +186,10 @@ QtObject {
 
   function _keep(entries) { return { ok: true, entries: entries } }
 
-  // `prepare` finished (or timed out): retry what waited for it, in order,
+  // `prepare` finished (or was stopped): retry what waited for it, in order,
   // each as its own read-modify-write. A file that still reads back no text
-  // can't be read, and every change is refused.
-  function _prepared() {
+  // is empty or can't be read, and every change is refused.
+  function _prepared(answer) {
     if (!root._preparing) return
     root._preparing = false
     prepareTimeout.stop()
@@ -191,7 +199,7 @@ QtObject {
       root._refreshWaiting = false
       var r = _read()
       if (!r.ok) root.error = r.error
-      else if (r.blank) root.error = "access"
+      else if (r.blank) root.error = _blankError(answer)
       else {
         root.notes = Model.view(r.entries)
         if (_isReadError(root.error)) root.error = ""
@@ -199,12 +207,12 @@ QtObject {
     }
     for (var i = 0; i < waiting.length; i++) {
       var result = _apply(waiting[i].change)
-      if (result === "blank") root.error = "access"
+      if (result === "blank") root.error = _blankError(answer)
       root.changeSettled(waiting[i].token, result === "saved")
     }
   }
 
-  // Reads the file again. A missing or empty file is given an empty list by
+  // Reads the file again. A missing file is created with an empty list by
   // `prepare`, so every bar has a file to watch.
   function refresh() {
     var r = _read()
