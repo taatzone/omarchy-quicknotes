@@ -33,7 +33,9 @@ Or from a script: `omarchy-shell shell toggle io.github.taatzone.quicknotes`
 
 ## Where notes are kept
 
-`~/.local/share/quick-notes/notes.json`: a plain JSON list you can back up, sync or edit by hand. The panel picks up changes to the file right away. It keeps up to 200 notes of up to 1,000 characters each.
+`~/.local/share/quick-notes/notes.json` (or `$XDG_DATA_HOME/quick-notes/notes.json` if you set `XDG_DATA_HOME`): a plain JSON list you can back up, sync or edit by hand. Every bar on every monitor shares it, and the panel picks up changes to the file right away. It keeps up to 200 notes of up to 1,000 characters each; at 200, delete a note to add another, since older notes are never dropped to make room.
+
+Quick Notes never replaces a notes file it can't read or understand. If the file can't be opened, or isn't a valid list (say, after a typo in a hand edit), the panel says so and leaves the file exactly as it is until you fix or move it. Entries it can't show, and any fields it doesn't know, are kept as they are.
 
 ## Dependencies
 

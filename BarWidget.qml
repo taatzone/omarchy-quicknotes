@@ -4,14 +4,14 @@ import Quickshell.Io
 import qs.Commons
 import qs.Commons as Commons
 import qs.Ui
-import "Model.js" as Model
 
 // Quick notes: a bar icon that opens a small panel for jotting things down.
 // Type a note and press Enter to keep it; notes are listed newest first and
 // each has an × to delete it. Esc closes the panel.
 //
-// Notes live in ~/.local/share/quick-notes/notes.json. Every bar on every
-// monitor watches the same file, so they stay in step.
+// Notes live in $XDG_DATA_HOME/quick-notes/notes.json (by default
+// ~/.local/share/quick-notes/notes.json). Every bar on every monitor reads,
+// changes and watches the same file, so they stay in step.
 //
 // Summon from a key: omarchy-shell shell toggle io.github.taatzone.quicknotes
 BarWidget {
@@ -20,10 +20,21 @@ BarWidget {
   implicitWidth: button.implicitWidth
   implicitHeight: button.implicitHeight
 
-  property var notes: []
+  readonly property var notes: notesStore.notes
   property bool panelOpen: false
 
-  readonly property string storePath: Quickshell.env("HOME") + "/.local/share/quick-notes/notes.json"
+  // $XDG_DATA_HOME/quick-notes/notes.json, by default
+  // ~/.local/share/quick-notes/notes.json. A relative XDG_DATA_HOME is
+  // ignored, as the XDG spec asks. Empty (no notes kept) if HOME is unset.
+  readonly property string storePath: {
+    var data = Quickshell.env("XDG_DATA_HOME") || ""
+    if (data.charAt(0) !== "/") {
+      var home = Quickshell.env("HOME") || ""
+      if (home.charAt(0) !== "/") return ""
+      data = home + "/.local/share"
+    }
+    return data + "/quick-notes/notes.json"
+  }
   readonly property var formatLocale: Qt.locale(Commons.I18n.formatLocale)
 
   Commons.Translations { id: strings; directory: Qt.resolvedUrl("i18n") }
@@ -43,60 +54,38 @@ BarWidget {
   }
 
   // ---- Notes
-  // Every change is a read-modify-write of the file on disk, never of this
-  // bar's copy: read the file as it is now, apply the one change, and write
-  // it back. The read and the write both block, and every bar runs on the
-  // shell's one thread, so no other bar can write in between: a note added
-  // on another monitor a moment ago is kept, not overwritten.
-  function readStore() {
-    store.reload()
-    return Model.parse(store.text())
+  // NotesStore keeps every bar's changes safe from each other and never
+  // replaces a file it couldn't read or understand; see NotesStore.qml.
+  NotesStore {
+    id: notesStore
+    path: root.storePath
   }
 
-  function mutate(change) {
-    var current = readStore()
-    var next = change(current)
-    if (next !== current) store.setText(Model.serialise(next))
-    root.notes = next
-  }
-
+  // Saves a note. Returns whether it was saved, so the text stays in the
+  // field when it wasn't.
   function addNote(text) {
-    mutate(function(current) { return Model.add(current, text, Date.now()) })
+    return notesStore.add(text)
   }
 
   function deleteNote(id) {
-    mutate(function(current) { return Model.remove(current, id) })
+    notesStore.remove(id)
   }
 
   function timeLabel(ms) {
-    return ms > 0 ? new Date(ms).toLocaleString(root.formatLocale, "d MMM HH:mm") : ""
+    return ms > 0 ? new Date(ms).toLocaleString(root.formatLocale, Locale.ShortFormat) : ""
   }
 
-  // Reads and writes are synchronous (blockAllReads, blockWrites), so a
-  // change always starts from the file's current contents and has landed
-  // before the next one begins.
-  FileView {
-    id: store
-    path: root.storePath
-    atomicWrites: true
-    blockAllReads: true
-    blockWrites: true
-    printErrors: false
+  function errorText(error) {
+    var file = root.storePath
+    switch (error) {
+    case "access": return strings.t("error.access").arg(file)
+    case "invalid": return strings.t("error.invalid").arg(file)
+    case "tooLarge": return strings.t("error.tooLarge").arg(file)
+    case "write": return strings.t("error.write").arg(file)
+    case "full": return strings.tn("error.full", notesStore.maxNotes).arg(Commons.I18n.formatNumber(notesStore.maxNotes))
+    }
+    return ""
   }
-
-  // Watches the file, including changes from other bars and hand edits, and
-  // refreshes this bar's list. Kept apart from the store as Commons'
-  // WatchedFile does, so a reload never replaces the watcher mid-change.
-  FileView {
-    id: watcher
-    path: root.storePath
-    watchChanges: true
-    printErrors: false
-    preload: false
-    onFileChanged: { reload(); root.notes = root.readStore() }
-  }
-
-  Component.onCompleted: root.notes = readStore()
 
   Commons.ShellIpc {
     target: "io.github.taatzone.quicknotes"
@@ -135,7 +124,12 @@ BarWidget {
       // Each open starts with an empty field, ready to type.
       Connections {
         target: root
-        function onPanelOpenChanged() { if (root.panelOpen) field.text = "" }
+        function onPanelOpenChanged() {
+          if (!root.panelOpen) return
+          field.text = ""
+          notesStore.clearTransientError()
+          notesStore.refresh()
+        }
       }
 
       Column {
@@ -169,16 +163,28 @@ BarWidget {
           id: field
           width: parent.width
           focus: true
-          maximumLength: Model.MAX_LENGTH
+          maximumLength: notesStore.maxLength
           placeholderText: strings.t("placeholder")
           foreground: Commons.Color.popups.text
-          Keys.onReturnPressed: { root.addNote(field.text); field.text = "" }
-          Keys.onEnterPressed: { root.addNote(field.text); field.text = "" }
+          Keys.onReturnPressed: { if (root.addNote(field.text)) field.text = "" }
+          Keys.onEnterPressed: { if (root.addNote(field.text)) field.text = "" }
           Keys.onEscapePressed: root.close()
         }
 
+        // Why the notes can't be read or the last change wasn't saved.
         Text {
-          visible: root.notes.length === 0
+          visible: text !== ""
+          width: parent.width
+          textFormat: Text.PlainText
+          text: root.errorText(notesStore.error)
+          wrapMode: Text.Wrap
+          color: Commons.Color.urgent
+          font.family: Style.font.family
+          font.pixelSize: Style.font.bodySmall
+        }
+
+        Text {
+          visible: root.notes.length === 0 && notesStore.error === ""
           width: parent.width
           textFormat: Text.PlainText
           text: strings.t("empty")
@@ -258,6 +264,9 @@ BarWidget {
               opacity: rowMouse.containsMouse || deleteMouse.containsMouse ? 1 : 0.5
               font.family: Style.font.family
               font.pixelSize: Style.font.subtitle
+
+              Accessible.role: Accessible.Button
+              Accessible.name: strings.t("delete")
 
               MouseArea {
                 id: deleteMouse
