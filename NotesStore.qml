@@ -9,17 +9,23 @@ import "Model.js" as Model
 // back atomically. Reads and writes block, and every bar runs on the shell's
 // one thread, so no other bar can write in between.
 //
-// The file is replaced only when it was read and understood:
+// The file is replaced only right after a successful read of it:
 // - Text read back means the read succeeded. It must be a JSON list; anything
 //   else (a typo from a hand edit, a truncated file) refuses every change and
-//   leaves the file exactly as it is.
-// - No text means the file is missing, empty, or can't be read, and a
-//   blocking FileView read reports all three the same way. So nothing is
-//   written until `stateCheck` has confirmed the file is missing, or is a
-//   readable, empty regular file. A change made meanwhile waits for that
-//   answer; on any other answer (unreadable, write-only, not a file, the
-//   check failing) every change is refused and the file is left alone.
-// - Every write is read back and compared, rather than trusting a signal.
+//   leaves the file exactly as it is. The change is written atomically in the
+//   same step as the read, and read back.
+// - No text means the file is missing, empty, or can't be read; a blocking
+//   FileView read reports all three the same way. Such a file is never
+//   written through FileView. Instead `prepare` puts an empty list in place
+//   in a way that can't destroy anything (see `_prepareScript`): a missing
+//   file is created by a hard link that fails if anything appeared at the
+//   path meanwhile, and an empty, readable file has the list appended. Then
+//   the file is read again, and changes go ahead only if that read returns
+//   text.
+// - The remaining window is between a successful read and the atomic write
+//   right after it, in the same step: another program replacing the file in
+//   those microseconds would be overwritten. Closing it needs a lock that
+//   every writer honours, which editors and sync tools don't.
 // When a change is refused, `error` says why and the last notes read stay on
 // screen.
 QtObject {
@@ -38,7 +44,7 @@ QtObject {
   readonly property int maxNotes: Model.MAX_NOTES
   readonly property int maxLength: Model.MAX_LENGTH
 
-  // A change that waited for `stateCheck` and has now been saved or refused.
+  // A change that waited for `prepare` and has now been saved or refused.
   signal changeSettled(string token, bool saved)
 
   readonly property FileView store: FileView {
@@ -61,37 +67,51 @@ QtObject {
     onFileChanged: { reload(); root.refresh() }
   }
 
-  // Says what is at `path` when it read back no text: "missing" (nothing,
-  // not even a dangling link), "empty" (a readable, empty regular file), or
-  // "other". The path is passed as an argument, never into the script.
-  readonly property string _stateScript:
-    'if [ ! -e "$1" ] && [ ! -L "$1" ]; then echo missing; ' +
-    'elif [ -f "$1" ] && [ -r "$1" ] && [ ! -s "$1" ]; then echo empty; ' +
-    'else echo other; fi'
+  // Puts an empty list at `path` without ever replacing or truncating a
+  // file, and only for a file that is missing (not even a dangling link) or
+  // a readable, writable, empty regular file; anything else is left alone.
+  // - Missing: the list is written to a new temporary file beside it, which
+  //   is then hard-linked into place. A link fails if anything exists at the
+  //   path by then, so an existing file is never replaced, and the file never
+  //   appears empty to another bar preparing at the same moment.
+  // - Empty: the list is appended under an flock, re-checking emptiness
+  //   inside the lock, so bars preparing at once append it only once.
+  //   Appending never cuts anything off: should the file fill meanwhile, the
+  //   result is just invalid JSON, which is refused.
+  // The path is passed as an argument, never into the script.
+  readonly property string _prepareScript:
+    'f=$1; ' +
+    'if [ ! -e "$f" ] && [ ! -L "$f" ]; then ' +
+    '  mkdir -p -- "$(dirname -- "$f")" && t=$(mktemp -- "$f.XXXXXX") && ' +
+    '  { printf "[]\\n" > "$t" && ln -- "$t" "$f"; rm -f -- "$t"; }; ' +
+    'elif [ -f "$f" ] && [ -r "$f" ] && [ -w "$f" ] && [ ! -s "$f" ]; then ' +
+    '  { flock 9 && [ ! -s "$f" ] && printf "[]\\n" >&9; } 9>>"$f"; ' +
+    'fi; echo done'
 
-  readonly property Process stateCheck: Process {
-    command: ["sh", "-c", root._stateScript, "sh", root.path]
+  readonly property Process prepare: Process {
+    command: ["sh", "-c", root._prepareScript, "sh", root.path]
     stdout: StdioCollector {
-      onStreamFinished: root._settle(String(text).trim())
+      onStreamFinished: root._prepared()
     }
   }
 
-  // A check that never answers counts as "other": nothing is written.
-  readonly property Timer stateCheckTimeout: Timer {
+  // If `prepare` never reports back, what waited for it is retried anyway:
+  // a file that still reads back no text is then refused.
+  readonly property Timer prepareTimeout: Timer {
     interval: 5000
-    onTriggered: root._settle("other")
+    onTriggered: root._prepared()
   }
 
-  // Changes waiting for `stateCheck`: [{ change, token }].
+  // Changes waiting for `prepare`: [{ change, token }].
   property var _waiting: []
-  property bool _checking: false
+  property bool _preparing: false
   property bool _refreshWaiting: false
 
-  function _check() {
-    if (root._checking) return
-    root._checking = true
-    stateCheckTimeout.restart()
-    stateCheck.running = true
+  function _prepare() {
+    if (root._preparing) return
+    root._preparing = true
+    prepareTimeout.restart()
+    prepare.running = true
   }
 
   function _isReadError(e) { return e === "access" || e === "invalid" || e === "tooLarge" }
@@ -110,14 +130,15 @@ QtObject {
     Qt.callLater(function() { root.watcher.reload() })
   }
 
-  // { ok: true, entries, blank } or { ok: false, error }. `blank`: no text
-  // read back, so the entries ([]) are known only once `stateCheck` agrees.
+  // { ok: true, entries } for a file read back with text, { ok: true,
+  // blank: true } for one read back with none (missing, empty or
+  // unreadable: unknown), or { ok: false, error }.
   function _read() {
     if (root.path === "") return { ok: false, error: "access" }
     store.reload()
     var text = store.text()
     _sawFile(text !== "")
-    if (text === "") return { ok: true, entries: [], blank: true }
+    if (text === "") return { ok: true, blank: true }
     var parsed = Model.parseFile(text)
     if (parsed.ok) parsed.blank = false
     return parsed
@@ -133,24 +154,21 @@ QtObject {
     return saved
   }
 
-  // Applies one change to the file as it is now. `confirmed` is the state
-  // check's answer, for a file that reads back no text. Returns "saved",
-  // "refused" or "wait".
-  function _apply(change, confirmed) {
+  // Applies one change to the file as it is now, writing only right after a
+  // successful read. Returns "saved", "refused", or "blank" (the file read
+  // back no text; nothing was written).
+  function _apply(change) {
     var r = _read()
     if (!r.ok) { root.error = r.error; return "refused" }
-    if (r.blank) {
-      if (!confirmed) return "wait"
-      if (confirmed !== "missing" && confirmed !== "empty") { root.error = "access"; return "refused" }
-    }
+    if (r.blank) return "blank"
     root.notes = Model.view(r.entries)
     var c = change(r.entries)
     if (!c.ok) {
       root.error = c.error === "empty" ? "" : c.error
       return "refused"
     }
-    if ((c.entries !== r.entries || r.blank) && !_write(c.entries)) {
-      root.error = r.blank ? "access" : "write"
+    if (c.entries !== r.entries && !_write(c.entries)) {
+      root.error = "write"
       return "refused"
     }
     root.notes = Model.view(c.entries)
@@ -160,33 +178,38 @@ QtObject {
 
   function _keep(entries) { return { ok: true, entries: entries } }
 
-  // The state check answered: run what waited for it, in order. Each is its
-  // own read-modify-write, so a file another bar created meanwhile is read,
-  // not replaced.
-  function _settle(answer) {
-    if (!root._checking) return
-    root._checking = false
-    stateCheckTimeout.stop()
-    var confirmed = answer === "missing" || answer === "empty" ? answer : "other"
+  // `prepare` finished (or timed out): retry what waited for it, in order,
+  // each as its own read-modify-write. A file that still reads back no text
+  // can't be read, and every change is refused.
+  function _prepared() {
+    if (!root._preparing) return
+    root._preparing = false
+    prepareTimeout.stop()
     var waiting = root._waiting
     root._waiting = []
     if (root._refreshWaiting) {
       root._refreshWaiting = false
-      // Creates an empty list on disk, so every bar has a file to watch.
-      if (_apply(_keep, confirmed) === "saved" && _isReadError(root.error)) root.error = ""
+      var r = _read()
+      if (!r.ok) root.error = r.error
+      else if (r.blank) root.error = "access"
+      else {
+        root.notes = Model.view(r.entries)
+        if (_isReadError(root.error)) root.error = ""
+      }
     }
     for (var i = 0; i < waiting.length; i++) {
-      var result = _apply(waiting[i].change, confirmed)
+      var result = _apply(waiting[i].change)
+      if (result === "blank") root.error = "access"
       root.changeSettled(waiting[i].token, result === "saved")
     }
   }
 
-  // Reads the file again. A missing or empty file becomes an empty list on
-  // disk once confirmed, so every bar has a file to watch.
+  // Reads the file again. A missing or empty file is given an empty list by
+  // `prepare`, so every bar has a file to watch.
   function refresh() {
     var r = _read()
     if (!r.ok) { root.error = r.error; return }
-    if (r.blank) { root._refreshWaiting = true; _check(); return }
+    if (r.blank) { root._refreshWaiting = true; _prepare(); return }
     root.notes = Model.view(r.entries)
     if (_isReadError(root.error)) root.error = ""
   }
@@ -199,14 +222,14 @@ QtObject {
 
   property int _nextToken: 0
 
-  // Returns "saved", "refused", or a token: the change is waiting for the
-  // state check, and changeSettled(token, saved) reports how it went.
+  // Returns "saved", "refused", or a token: the change is waiting for
+  // `prepare`, and changeSettled(token, saved) reports how it went.
   function _mutate(change) {
-    var result = _apply(change, "")
-    if (result !== "wait") return result
+    var result = _apply(change)
+    if (result !== "blank") return result
     var token = "c" + (++root._nextToken)
     root._waiting = root._waiting.concat([{ change: change, token: token }])
-    _check()
+    _prepare()
     return token
   }
 

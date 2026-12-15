@@ -39,7 +39,7 @@ Quick Notes never replaces a notes file it can't read or understand. If the file
 
 ## Dependencies
 
-None beyond Omarchy 4.5 or newer. The plugin makes no network requests. It runs one command, and only when the notes file reads back empty: a short `sh` test of whether the file is missing or a readable, empty file, so it never writes over a file it can't read. The file's path is passed to it as an argument.
+None beyond Omarchy 4.5 or newer. The plugin makes no network requests. It runs one command, and only when the notes file reads back empty: a short `sh` script that creates a missing notes file, or fills an empty one, with an empty list, without ever replacing or truncating a file (it uses `mktemp`, `ln` and `flock`, which come with every Omarchy install). The file's path is passed to it as an argument.
 
 ## Remove
 
