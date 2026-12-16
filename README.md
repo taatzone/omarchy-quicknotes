@@ -35,11 +35,11 @@ Or from a script: `omarchy-shell shell toggle io.github.taatzone.quicknotes`
 
 `~/.local/share/quick-notes/notes.json` (or `$XDG_DATA_HOME/quick-notes/notes.json` if you set `XDG_DATA_HOME`): a plain JSON list you can back up, sync or edit by hand. Every bar on every monitor shares it, and the panel picks up changes to the file right away. It keeps up to 200 notes of up to 1,000 characters each; at 200, delete a note to add another, since older notes are never dropped to make room.
 
-Quick Notes never replaces a notes file it can't read or understand. If the file can't be opened (or is write-only), is empty, or isn't a valid list (say, after a typo in a hand edit), the panel says so and leaves the file exactly as it is until you fix or move it. Entries it can't show, and any fields it doesn't know, are kept as they are.
+Quick Notes never replaces a notes file it can't read or understand. If the file can't be opened (or is write-only), isn't a regular file, is empty, is larger than 1 MB, or isn't a valid list (say, after a typo in a hand edit), the panel says so and leaves the file exactly as it is until you fix or move it. Entries it can't show, and any fields it doesn't know, are kept as they are.
 
 ## Dependencies
 
-None beyond Omarchy 4.5 or newer. The plugin makes no network requests. It runs one command, and only when the notes file reads back empty: a short `sh` script, limited to a few seconds by `timeout`, that creates the notes file if it's missing. It never replaces or changes a file that exists (it writes a new temporary file and links it into place with `ln`, which fails if anything is there by then). The file's path is passed to it as an argument.
+None beyond Omarchy 4.5 or newer. The plugin makes no network requests. Reading and writing happen in the background, never on the bar's own thread, through two short `sh` scripts limited to a few seconds by `timeout`, with the file's path passed as an argument. The reader reads only a regular file of at most 1 MB, checking the size before it reads anything, so a huge file, a pipe or a stuck network drive can't freeze the bar. The writer writes a new temporary file and renames it over the old one, under `flock`, and only if the file still holds exactly what was read: if another bar or a hand edit changed it meanwhile, the change is redone on the new contents. A missing file is created with `[]` by a temporary file hard-linked into place, which can never replace a file that appeared meanwhile.
 
 ## Remove
 
