@@ -95,6 +95,7 @@ BarWidget {
     case "emptyFile": return strings.t("error.emptyFile").arg(file)
     case "invalid": return strings.t("error.invalid").arg(file)
     case "tooLarge": return strings.t("error.tooLarge").arg(file)
+    case "wouldBeTooLarge": return strings.t("error.wouldBeTooLarge").arg(file)
     case "write": return strings.t("error.write").arg(file)
     case "full": return strings.tn("error.full", notesStore.maxNotes).arg(Commons.I18n.formatNumber(notesStore.maxNotes))
     }

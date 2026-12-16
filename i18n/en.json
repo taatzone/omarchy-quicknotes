@@ -12,6 +12,7 @@
   "error.emptyFile": "%1 is empty, so it was left as it is. Delete it to start a new notes list.",
   "error.invalid": "%1 isn't a valid notes list, so it was left as it is. Fix it, or move it away to start a new list.",
   "error.tooLarge": "%1 is too large to open, so it was left as it is.",
+  "error.wouldBeTooLarge": "Saving this note would make %1 larger than 1 MB, the most Quick Notes reads, so nothing was changed. Delete a note to make room. Your note is still in the box.",
   "error.write": "Couldn't save to %1. Your note is still in the box.",
   "error.full": {
     "one": "Quick Notes keeps up to %1 note. Delete one to add another.",
