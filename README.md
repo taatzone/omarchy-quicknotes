@@ -2,7 +2,7 @@
 
 A bar widget for [Omarchy](https://omarchy.org) that opens a small panel for jotting down quick notes.
 
-![Quick Notes panel](preview.png)
+![Quick Notes demo](demo.gif)
 
 - Type a note and press **Enter** to save it.
 - Notes are listed newest first, with the date and time.
